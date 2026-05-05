@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Loader2, CheckCircle2, AlertCircle, ChevronRight, ChevronLeft, CreditCard, User, GraduationCap, BookOpen, Shield, Info, Building2, Smartphone, ShieldCheck } from "lucide-react";
+import { Loader2, CheckCircle2, AlertCircle, ChevronRight, ChevronLeft, CreditCard, User, GraduationCap, BookOpen, Shield, Info, Building2, Smartphone, ShieldCheck, Upload, FileText, X as XIcon, ImageIcon } from "lucide-react";
 import QRCode from "react-qr-code";
 
 declare global {
@@ -118,6 +118,14 @@ export default function ApplyPage({ token }: { token: string }) {
   const [mockVerifyOpen, setMockVerifyOpen] = useState(false);
   const [mockVerifying, setMockVerifying] = useState(false);
 
+  const [lor1File, setLor1File] = useState<File | null>(null);
+  const [lor2File, setLor2File] = useState<File | null>(null);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [lor1Error, setLor1Error] = useState<string>("");
+  const [lor2Error, setLor2Error] = useState<string>("");
+  const [photoError, setPhotoError] = useState<string>("");
+  const [uploading, setUploading] = useState(false);
+
   useEffect(() => {
     const script = document.createElement("script");
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
@@ -144,6 +152,73 @@ export default function ApplyPage({ token }: { token: string }) {
 
   const set = (field: string, value: unknown) =>
     setForm((f) => ({ ...f, [field]: value }));
+
+  const uploadFileToStorage = useCallback(async (file: File): Promise<string> => {
+    const urlRes = await fetch(`${API}/apply/${token}/request-upload-url`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: file.name, size: file.size, contentType: file.type }),
+    });
+    if (!urlRes.ok) throw new Error("Failed to get upload URL");
+    const { uploadURL, objectPath } = await urlRes.json();
+    const uploadRes = await fetch(uploadURL, {
+      method: "PUT",
+      headers: { "Content-Type": file.type },
+      body: file,
+    });
+    if (!uploadRes.ok) throw new Error("Failed to upload file");
+    return objectPath as string;
+  }, []);
+
+  const checkImageDimensions = (file: File): Promise<{ width: number; height: number }> =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => { URL.revokeObjectURL(url); resolve({ width: img.width, height: img.height }); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Cannot read image")); };
+      img.src = url;
+    });
+
+  const handleLorFile = async (file: File, which: "lor1" | "lor2") => {
+    const setError = which === "lor1" ? setLor1Error : setLor2Error;
+    const setFile = which === "lor1" ? setLor1File : setLor2File;
+    setError("");
+    if (!file.name.toLowerCase().endsWith(".pdf") || file.type !== "application/pdf") {
+      setError("Only PDF files are accepted for LOR.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError("File must be under 5 MB.");
+      return;
+    }
+    setFile(file);
+  };
+
+  const handlePhotoFile = async (file: File) => {
+    setPhotoError("");
+    const allowedTypes = ["image/jpeg", "image/jpg", "image/png"];
+    if (!allowedTypes.includes(file.type)) {
+      setPhotoError("Only JPG, JPEG, or PNG images are accepted for the passport photo.");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setPhotoError("Photo must be under 2 MB.");
+      return;
+    }
+    try {
+      const { width, height } = await checkImageDimensions(file);
+      if (width < 300 || height < 400 || width > 1200 || height > 1600) {
+        setPhotoError(
+          `Photo dimensions must be between 300×400 and 1200×1600 px. Your image is ${width}×${height} px.`
+        );
+        return;
+      }
+    } catch {
+      setPhotoError("Could not verify image dimensions. Please try a different file.");
+      return;
+    }
+    setPhotoFile(file);
+  };
 
   const validateStep = () => {
     const e: Record<string, string> = {};
@@ -213,10 +288,29 @@ export default function ApplyPage({ token }: { token: string }) {
     setSubmitting(true);
     setSubmitError(null);
     try {
+      let lor1Url: string | undefined;
+      let lor2Url: string | undefined;
+      let photoUrl: string | undefined;
+
+      if (lor1File || lor2File || photoFile) {
+        setUploading(true);
+      }
+
+      if (lor1File) {
+        lor1Url = await uploadFileToStorage(lor1File);
+      }
+      if (lor2File) {
+        lor2Url = await uploadFileToStorage(lor2File);
+      }
+      if (photoFile) {
+        photoUrl = await uploadFileToStorage(photoFile);
+      }
+      setUploading(false);
+
       const res = await fetch(`${API}/apply/${token}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, paymentId, customAnswers }),
+        body: JSON.stringify({ ...form, paymentId, customAnswers, lor1Url, lor2Url, photoUrl }),
       });
       if (!res.ok) {
         const b = await res.json().catch(() => ({}));
@@ -225,6 +319,7 @@ export default function ApplyPage({ token }: { token: string }) {
       setSubmitted(true);
       window.scrollTo(0, 0);
     } catch (e: unknown) {
+      setUploading(false);
       setSubmitError(e instanceof Error ? e.message : "Submission failed");
     } finally {
       setSubmitting(false);
@@ -545,6 +640,22 @@ export default function ApplyPage({ token }: { token: string }) {
                     <Label>Referee Email</Label>
                     <Input type="email" placeholder="referee@hospital.com" value={form.lor1RefEmail} onChange={(e) => set("lor1RefEmail", e.target.value)} />
                   </div>
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <Label>Upload LOR 1 <span className="text-muted-foreground text-xs">(PDF, max 5 MB)</span></Label>
+                    <label
+                      className={`flex items-center gap-3 border-2 border-dashed rounded-lg p-3 cursor-pointer transition-colors ${lor1File ? "border-green-400 bg-green-50" : "border-muted-foreground/30 hover:border-primary/50"}`}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) handleLorFile(f, "lor1"); }}
+                    >
+                      <input type="file" accept=".pdf,application/pdf" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleLorFile(f, "lor1"); }} />
+                      {lor1File ? (
+                        <><FileText className="h-5 w-5 text-green-600 shrink-0" /><span className="text-sm truncate">{lor1File.name}</span><button type="button" onClick={(e) => { e.preventDefault(); setLor1File(null); }} className="ml-auto text-muted-foreground hover:text-destructive"><XIcon className="h-4 w-4" /></button></>
+                      ) : (
+                        <><Upload className="h-5 w-5 text-muted-foreground shrink-0" /><span className="text-sm text-muted-foreground">Drag & drop or click to select PDF</span></>
+                      )}
+                    </label>
+                    {lor1Error && <p className="text-xs text-destructive">{lor1Error}</p>}
+                  </div>
                 </div>
               </div>
 
@@ -565,7 +676,42 @@ export default function ApplyPage({ token }: { token: string }) {
                     <Label>Referee Email</Label>
                     <Input type="email" placeholder="referee@hospital.com" value={form.lor2RefEmail} onChange={(e) => set("lor2RefEmail", e.target.value)} />
                   </div>
+                  <div className="sm:col-span-2 space-y-1.5">
+                    <Label>Upload LOR 2 <span className="text-muted-foreground text-xs">(PDF, max 5 MB)</span></Label>
+                    <label
+                      className={`flex items-center gap-3 border-2 border-dashed rounded-lg p-3 cursor-pointer transition-colors ${lor2File ? "border-green-400 bg-green-50" : "border-muted-foreground/30 hover:border-primary/50"}`}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) handleLorFile(f, "lor2"); }}
+                    >
+                      <input type="file" accept=".pdf,application/pdf" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleLorFile(f, "lor2"); }} />
+                      {lor2File ? (
+                        <><FileText className="h-5 w-5 text-green-600 shrink-0" /><span className="text-sm truncate">{lor2File.name}</span><button type="button" onClick={(e) => { e.preventDefault(); setLor2File(null); }} className="ml-auto text-muted-foreground hover:text-destructive"><XIcon className="h-4 w-4" /></button></>
+                      ) : (
+                        <><Upload className="h-5 w-5 text-muted-foreground shrink-0" /><span className="text-sm text-muted-foreground">Drag & drop or click to select PDF</span></>
+                      )}
+                    </label>
+                    {lor2Error && <p className="text-xs text-destructive">{lor2Error}</p>}
+                  </div>
                 </div>
+              </div>
+
+              <Separator />
+
+              <div className="space-y-1.5">
+                <Label>Upload Passport Photo <span className="text-muted-foreground text-xs">(JPG/PNG, 300×400 to 1200×1600 px, max 2 MB)</span></Label>
+                <label
+                  className={`flex items-center gap-3 border-2 border-dashed rounded-lg p-3 cursor-pointer transition-colors ${photoFile ? "border-green-400 bg-green-50" : "border-muted-foreground/30 hover:border-primary/50"}`}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) handlePhotoFile(f); }}
+                >
+                  <input type="file" accept="image/jpeg,image/jpg,image/png" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; if (f) handlePhotoFile(f); }} />
+                  {photoFile ? (
+                    <><ImageIcon className="h-5 w-5 text-green-600 shrink-0" /><span className="text-sm truncate">{photoFile.name}</span><button type="button" onClick={(e) => { e.preventDefault(); setPhotoFile(null); }} className="ml-auto text-muted-foreground hover:text-destructive"><XIcon className="h-4 w-4" /></button></>
+                  ) : (
+                    <><Upload className="h-5 w-5 text-muted-foreground shrink-0" /><span className="text-sm text-muted-foreground">Drag & drop or click to select photo</span></>
+                  )}
+                </label>
+                {photoError && <p className="text-xs text-destructive">{photoError}</p>}
               </div>
 
               <Separator />
@@ -811,10 +957,10 @@ export default function ApplyPage({ token }: { token: string }) {
                   <Button
                     className="w-full"
                     size="lg"
-                    disabled={!form.declarationAccepted || submitting}
+                    disabled={!form.declarationAccepted || submitting || uploading}
                     onClick={handleSubmit}
                   >
-                    {submitting ? <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Submitting…</> : "Submit Application"}
+                    {uploading ? <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Uploading documents…</> : submitting ? <><Loader2 className="h-4 w-4 animate-spin mr-2" /> Submitting…</> : "Submit Application"}
                   </Button>
                 </CardContent>
               </Card>

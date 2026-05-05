@@ -245,6 +245,17 @@ export default function SeatMatrixPage() {
       {/* Matrix loaded */}
       {selectedProgramId && !matrixLoading && hasMatrix && matrix && (
         <>
+          {/* Excel fallback banner */}
+          {matrix.source === "excel" && (
+            <div className="flex items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              <Info className="h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                <strong>Showing imported data</strong> — this matrix was loaded from an Excel file and cannot be edited inline.
+                Click <strong>Load Jul-26 Data</strong> or <strong>Import Excel</strong> to make it editable in the database.
+              </span>
+            </div>
+          )}
+
           {/* Header bar */}
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">

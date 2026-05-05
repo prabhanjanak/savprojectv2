@@ -79,6 +79,18 @@ async function runStartupFixes() {
   // Migration: custom answers on application_submissions
   await db.execute(sql`ALTER TABLE application_submissions ADD COLUMN IF NOT EXISTS custom_answers JSONB DEFAULT '{}'::jsonb`);
 
+  // Migration: google_forms_config on application_forms
+  await db.execute(sql`ALTER TABLE application_forms ADD COLUMN IF NOT EXISTS google_forms_config JSONB DEFAULT NULL`);
+
+  // Migration: source column on application_submissions ('internal' | 'google_forms')
+  await db.execute(sql`ALTER TABLE application_submissions ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'internal'`);
+
+  // Migration: ready_for_review flag on application_submissions
+  await db.execute(sql`ALTER TABLE application_submissions ADD COLUMN IF NOT EXISTS ready_for_review BOOLEAN NOT NULL DEFAULT FALSE`);
+
+  // Migration: google_forms_response_id for deduplication
+  await db.execute(sql`ALTER TABLE application_submissions ADD COLUMN IF NOT EXISTS google_forms_response_id TEXT`);
+
   // Migration: add display_operator role to enum (must run outside transaction - best-effort)
   try { await db.execute(sql`ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'display_operator'`); } catch (_) { /* already exists */ }
 

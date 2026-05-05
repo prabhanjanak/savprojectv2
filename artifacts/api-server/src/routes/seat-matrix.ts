@@ -218,20 +218,6 @@ router.patch(
         SET total_seats = ${seats}, updated_at = NOW()
     `);
 
-    // Recalculate speciality total
-    const sumResult = await db.execute(sql`
-      SELECT COALESCE(SUM(total_seats), 0) as total FROM seat_matrix_entries WHERE speciality = ${speciality} AND program_id = ${progId}
-    `);
-    const newTotal = Number((sumResult.rows[0] as Record<string, unknown>)?.["total"] ?? 0);
-    if (progId) {
-      const [spec] = await db.select().from(specialitiesTable).where(
-        and(eq(specialitiesTable.name, speciality), eq(specialitiesTable.programId, progId))
-      );
-      if (spec) {
-        await db.update(specialitiesTable).set({ seats: newTotal }).where(eq(specialitiesTable.id, spec.id));
-      }
-    }
-
     res.json({ success: true, speciality, unitName, totalSeats: seats });
   }
 );

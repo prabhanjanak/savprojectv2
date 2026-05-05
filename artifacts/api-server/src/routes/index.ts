@@ -22,6 +22,7 @@ import importExcelRouter from "./import-excel";
 import applicationFormsRouter from "./application-forms";
 import seatMatrixRouter from "./seat-matrix";
 import paymentSettingsRouter from "./payment-settings";
+import storageRouter from "./storage";
 
 const router: IRouter = Router();
 
@@ -48,5 +49,6 @@ router.use(importExcelRouter);
 router.use(applicationFormsRouter);
 router.use(seatMatrixRouter);
 router.use(paymentSettingsRouter);
+router.use(storageRouter);
 
 export default router;

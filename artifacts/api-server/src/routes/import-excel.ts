@@ -299,4 +299,259 @@ router.post("/import/excel", requireAuth, requireRole("super_admin", "central_ex
   }
 });
 
+// ── Column auto-detection logic ─────────────────────────────────────────────
+const FIELD_PATTERNS: Record<string, string[]> = {
+  TIMESTAMP:            ["timestamp"],
+  SPECIALIZATION:       ["applying for", "subspecialt", "which you are applying"],
+  CORNEA_CENTER:        ["cornea"],
+  GLAUCOMA_CENTER:      ["glaucoma"],
+  IOL_CENTER:           ["iol"],
+  OCULOPLASTY_CENTER:   ["oculoplasty"],
+  PEDIATRIC_CENTER:     ["pediatric"],
+  PHACO_CENTER:         ["phaco"],
+  REFERRAL_SOURCE:      ["hear about", "referred"],
+  REFERRAL_NAME:        ["faculty", "trainee", "referred by name", "referred by"],
+  FULL_NAME:            ["name in full", "full name"],
+  PERMANENT_ADDRESS:    ["permanent address"],
+  MAILING_ADDRESS:      ["mailing address", "preferred mailing"],
+  PHONE:                ["mobile number", "phone"],
+  EMAIL:                ["e-mail", "email"],
+  DOB:                  ["date of birth"],
+  MARITAL_STATUS:       ["marital"],
+  HEALTH:               ["ailments", "medical condition", "suffering"],
+  DEGREE:               ["degrees & other", "degree"],
+  MEDICAL_COLLEGE:      ["medical college"],
+  UNIVERSITY:           ["university from", "university"],
+  PG_QUALIFICATIONS:    ["postgraduate"],
+  MEDICAL_COUNCIL_NUMBER: ["medical council registration", "registration number"],
+  PUBLICATIONS:         ["publications"],
+  PRESENTATIONS:        ["presentations"],
+  LOR1_LINK:            ["lor 1,", "lor 1 ", "letter of recommendation 1"],
+  LOR1_NAME:            ["name & designation", "designation of reference"],
+  LOR1_CONTACT:         ["contact number of reference"],
+  LOR1_EMAIL:           ["email id of reference"],
+  LOR2_LINK:            ["lor 2,", "lor 2 ", "letter of recommendation 2"],
+  OTHER_INFO:           ["anything more", "other information", "pertinent"],
+  PAYMENT_LINK:         ["transaction id", "utr", "screenshot"],
+  PHOTO_LINK:           ["passport size", "passport photo", "photograph"],
+};
+
+function autoDetectMapping(headers: string[]): Record<string, number> {
+  const mapping: Record<string, number> = {};
+  headers.forEach((header, idx) => {
+    const lower = header.toLowerCase();
+    for (const [field, patterns] of Object.entries(FIELD_PATTERNS)) {
+      if (!(field in mapping) && patterns.some((p) => lower.includes(p))) {
+        mapping[field] = idx;
+        break;
+      }
+    }
+  });
+  return mapping;
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  TIMESTAMP: "Timestamp", SPECIALIZATION: "Specialization", CORNEA_CENTER: "Cornea Center",
+  GLAUCOMA_CENTER: "Glaucoma Center", IOL_CENTER: "IOL Center", OCULOPLASTY_CENTER: "Oculoplasty Center",
+  PEDIATRIC_CENTER: "Pediatric Center", PHACO_CENTER: "Phaco Center", REFERRAL_SOURCE: "Referral Source",
+  REFERRAL_NAME: "Referred By", FULL_NAME: "Full Name", PERMANENT_ADDRESS: "Permanent Address",
+  MAILING_ADDRESS: "Mailing Address", PHONE: "Phone", EMAIL: "Email", DOB: "Date of Birth",
+  MARITAL_STATUS: "Marital Status", HEALTH: "Health Declaration", DEGREE: "Degree",
+  MEDICAL_COLLEGE: "Medical College", UNIVERSITY: "University", PG_QUALIFICATIONS: "PG Qualifications",
+  MEDICAL_COUNCIL_NUMBER: "Council Reg. No.", PUBLICATIONS: "Publications", PRESENTATIONS: "Presentations",
+  LOR1_LINK: "LOR 1 Link", LOR1_NAME: "LOR 1 Referee Name", LOR1_CONTACT: "LOR 1 Contact",
+  LOR1_EMAIL: "LOR 1 Email", LOR2_LINK: "LOR 2 Link", OTHER_INFO: "Other Information",
+  PAYMENT_LINK: "Payment Screenshot", PHOTO_LINK: "Passport Photo",
+};
+
+// POST /import/excel/detect — accepts base64-encoded Excel, returns columns + suggested mapping
+router.post("/import/excel/detect", requireAuth, requireRole("super_admin", "central_exam_coordinator"), async (req, res) => {
+  try {
+    const { fileData, fileName } = req.body as { fileData?: string; fileName?: string };
+    if (!fileData) return res.status(400).json({ error: "fileData (base64) is required" });
+
+    const buf = Buffer.from(fileData, "base64");
+    const wb = XLSX.read(buf, { type: "buffer" });
+    const ws = wb.Sheets[wb.SheetNames[0]!];
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1 }) as unknown[][];
+    if (rows.length === 0) return res.status(400).json({ error: "Excel file is empty" });
+
+    const headers = (rows[0] as unknown[]).map((h) => String(h ?? "").trim());
+    const suggestedMapping = autoDetectMapping(headers);
+    const totalDataRows = rows.slice(1).filter((r) => r.some((c) => c != null && c !== "")).length;
+
+    res.json({
+      columns: headers,
+      suggestedMapping,
+      fieldLabels: FIELD_LABELS,
+      totalDataRows,
+      sheetName: wb.SheetNames[0],
+      fileName: fileName ?? "unknown.xlsx",
+    });
+  } catch (err) {
+    console.error("Detect error:", err);
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// POST /import/excel/process — process with given mapping
+router.post("/import/excel/process", requireAuth, requireRole("super_admin", "central_exam_coordinator"), async (req, res) => {
+  try {
+    const { fileData, programId, mapping } = req.body as {
+      fileData?: string; programId?: number; mapping?: Record<string, number>;
+    };
+    if (!fileData || !programId || !mapping) {
+      return res.status(400).json({ error: "fileData, programId, and mapping are required" });
+    }
+
+    const buf = Buffer.from(fileData, "base64");
+    const wb = XLSX.read(buf, { type: "buffer" });
+    const ws = wb.Sheets[wb.SheetNames[0]!];
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1 }) as unknown[][];
+    const dataRows = rows.slice(1).filter((r: unknown[]) => {
+      const nameIdx = mapping["FULL_NAME"] ?? mapping["EMAIL"];
+      return nameIdx != null ? r[nameIdx] : r.some((c) => c != null && c !== "");
+    });
+
+    const [program] = await db.select().from(programsTable).where(eq(programsTable.id, programId));
+    if (!program) return res.status(400).json({ error: "Program not found" });
+
+    const existingSpecs = await db.select().from(specialitiesTable);
+    const specNameToId: Record<string, number> = {};
+    for (const sp of existingSpecs) {
+      specNameToId[sp.name.toLowerCase()] = sp.id;
+    }
+
+    const col = (row: unknown[], key: string): string => {
+      const idx = mapping[key];
+      if (idx == null) return "";
+      const v = row[idx];
+      return v == null ? "" : String(v).trim();
+    };
+
+    const SPEC_CENTER_KEYS: Record<string, string> = {
+      "cornea": "CORNEA_CENTER", "glaucoma": "GLAUCOMA_CENTER",
+      "iol": "IOL_CENTER", "iol fellowship": "IOL_CENTER",
+      "oculoplasty": "OCULOPLASTY_CENTER", "pediatric ophthalmology": "PEDIATRIC_CENTER",
+      "phaco refractive": "PHACO_CENTER", "medical retina": "MEDICAL_RETINA_CENTER",
+      "vitreo retina": "VITREO_RETINA_CENTER",
+    };
+
+    type RowGroup = {
+      latestTs: number; masterRow: unknown[];
+      specializations: { specName: string; centerPreference: string }[];
+      lor1Link: string; lor2Link: string; paymentLink: string; photoLink: string;
+    };
+
+    const emailGroups: Record<string, RowGroup> = {};
+
+    for (const row of dataRows) {
+      const email = col(row, "EMAIL").toLowerCase().replace(/\s+/g, "");
+      if (!email) continue;
+
+      const ts = typeof row[mapping["TIMESTAMP"] ?? -1] === "number" ? (row[mapping["TIMESTAMP"]!] as number) : 0;
+      const rawSpec = col(row, "SPECIALIZATION");
+      const canonSpec = SPEC_ALIAS[rawSpec.toLowerCase()] ?? rawSpec;
+      const centerKey = SPEC_CENTER_KEYS[canonSpec.toLowerCase()];
+      const centerPref = centerKey ? col(row, centerKey) : "";
+
+      if (!emailGroups[email]) {
+        emailGroups[email] = {
+          latestTs: ts, masterRow: row,
+          specializations: canonSpec ? [{ specName: canonSpec, centerPreference: centerPref }] : [],
+          lor1Link: col(row, "LOR1_LINK"), lor2Link: col(row, "LOR2_LINK"),
+          paymentLink: col(row, "PAYMENT_LINK"), photoLink: col(row, "PHOTO_LINK"),
+        };
+      } else {
+        if (canonSpec) {
+          const exists = emailGroups[email].specializations.some((s) => s.specName === canonSpec);
+          if (!exists) emailGroups[email].specializations.push({ specName: canonSpec, centerPreference: centerPref });
+        }
+        if (ts > emailGroups[email].latestTs) {
+          emailGroups[email].latestTs = ts;
+          emailGroups[email].masterRow = row;
+        }
+        if (!emailGroups[email].lor1Link) emailGroups[email].lor1Link = col(row, "LOR1_LINK");
+        if (!emailGroups[email].lor2Link) emailGroups[email].lor2Link = col(row, "LOR2_LINK");
+        if (!emailGroups[email].paymentLink) emailGroups[email].paymentLink = col(row, "PAYMENT_LINK");
+        if (!emailGroups[email].photoLink) emailGroups[email].photoLink = col(row, "PHOTO_LINK");
+      }
+    }
+
+    let inserted = 0; let updated = 0; let skipped = 0;
+
+    for (const [emailKey, group] of Object.entries(emailGroups)) {
+      const masterRow = group.masterRow;
+      const fullName = normName(col(masterRow, "FULL_NAME"));
+      const email = emailKey;
+      if (!fullName || !email) { skipped++; continue; }
+
+      const primarySpec = group.specializations[0]?.specName ?? null;
+      const primaryCenter = group.specializations[0]?.centerPreference ?? null;
+
+      const dobRaw = col(masterRow, "DOB");
+      const dob = excelDateToString(mapping["DOB"] != null ? masterRow[mapping["DOB"]!] : null) ?? (dobRaw || null);
+
+      const candidateData = {
+        candidateCode: `SAV-${new Date().getFullYear()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+        fullName,
+        email,
+        phone: col(masterRow, "PHONE") || null,
+        dateOfBirth: dob,
+        address: col(masterRow, "PERMANENT_ADDRESS") || null,
+        qualification: col(masterRow, "DEGREE") || null,
+        collegeName: col(masterRow, "MEDICAL_COLLEGE") || null,
+        status: "pending",
+      };
+
+      const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, email));
+
+      if (existing.length > 0) {
+        await db.update(candidatesTable).set({
+          fullName: candidateData.fullName,
+          phone: candidateData.phone ?? existing[0]!.phone,
+        }).where(eq(candidatesTable.email, email));
+        updated++;
+      } else {
+        const [newCand] = await db.insert(candidatesTable).values(candidateData as never).returning();
+        if (newCand) {
+          for (const { specName } of group.specializations) {
+            if (!specNameToId[specName.toLowerCase()]) {
+              const code = specName.replace(/[^A-Z]/gi, "").toUpperCase().slice(0, 4);
+              const [ins] = await db.insert(specialitiesTable).values({
+                programId: programId, name: specName, code, seats: 0,
+              }).returning();
+              if (ins) specNameToId[specName.toLowerCase()] = ins.id;
+            }
+            const specId = specNameToId[specName.toLowerCase()];
+            if (specId) {
+              await db.insert(candidatePreferencesTable).values({
+                candidateId: newCand.id,
+                specialityId: specId,
+                preferenceOrder: group.specializations.findIndex((s) => s.specName === specName) + 1,
+              }).onConflictDoNothing();
+            }
+          }
+
+          const docEntries: { candidateId: number; docType: string; fileName: string; fileUrl: string | null }[] = [];
+          if (group.lor1Link) docEntries.push({ candidateId: newCand.id, docType: "LOR1", fileName: "LOR1.pdf", fileUrl: group.lor1Link });
+          if (group.lor2Link) docEntries.push({ candidateId: newCand.id, docType: "LOR2", fileName: "LOR2.pdf", fileUrl: group.lor2Link });
+          if (group.paymentLink) docEntries.push({ candidateId: newCand.id, docType: "PAYMENT", fileName: "payment.jpg", fileUrl: group.paymentLink });
+          if (group.photoLink) docEntries.push({ candidateId: newCand.id, docType: "PHOTO", fileName: "photo.jpg", fileUrl: group.photoLink });
+          if (docEntries.length > 0) {
+            await db.insert(documentsTable).values(docEntries as never).onConflictDoNothing();
+          }
+        }
+        inserted++;
+      }
+    }
+
+    res.json({ success: true, totalRowsInExcel: dataRows.length, uniqueCandidates: Object.keys(emailGroups).length, inserted, updated, skipped });
+  } catch (err) {
+    console.error("Process error:", err);
+    res.status(500).json({ error: String(err) });
+  }
+});
+
 export default router;
+

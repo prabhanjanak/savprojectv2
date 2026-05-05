@@ -20,6 +20,7 @@ export const applicationFormsTable = pgTable("application_forms", {
   createdBy: integer("created_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   customFields: jsonb("custom_fields").$type<CustomField[]>().default([]),
+  googleFormsConfig: jsonb("google_forms_config").$type<{ formId: string; serviceAccountJson: Record<string, unknown> } | null>().default(null),
 });
 
 export const applicationSubmissionsTable = pgTable("application_submissions", {
@@ -81,6 +82,10 @@ export const applicationSubmissionsTable = pgTable("application_submissions", {
   photoUrl: text("photo_url"),
 
   customAnswers: jsonb("custom_answers").$type<Record<string, string>>().default({}),
+
+  source: text("source").notNull().default("internal"),
+  readyForReview: boolean("ready_for_review").notNull().default(false),
+  googleFormsResponseId: text("google_forms_response_id"),
 
   reviewNotes: text("review_notes"),
   submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),

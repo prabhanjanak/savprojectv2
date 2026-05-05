@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Search, UserPlus, Eye, FolderOpen, ExternalLink, Upload, Filter, ClipboardEdit, Trash2, Building2, CalendarDays, Info } from "lucide-react";
+import { Search, UserPlus, Eye, FolderOpen, ExternalLink, Upload, Filter, ClipboardEdit, Trash2, Building2, CalendarDays, Info, ChevronDown, ChevronUp } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 interface CandidateDocument {
@@ -21,7 +21,8 @@ interface CandidateDocument {
 interface Candidate {
   id: number; candidateCode: string; fullName: string; email: string;
   phone: string | null; status: string; unitId: number | null; unitName?: string | null;
-  gender?: string | null; qualification?: string | null;
+  gender?: string | null; dateOfBirth?: string | null;
+  qualification?: string | null; collegeName?: string | null; address?: string | null;
   specializations: string[]; documents: CandidateDocument[]; createdAt?: string;
   mcqScore?: number | null; psychometricScore?: number | null;
 }
@@ -162,6 +163,18 @@ export default function CandidatesPage() {
   const [docsCandidate, setDocsCandidate] = useState<Candidate | null>(null);
   const [scoreCandidate, setScoreCandidate] = useState<Candidate | null>(null);
   const [importLoading, setImportLoading] = useState(false);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [importProgramId, setImportProgramId] = useState("");
+  const [importFileData, setImportFileData] = useState<string>("");
+  const [importFileName, setImportFileName] = useState("");
+  const [importColumns, setImportColumns] = useState<string[]>([]);
+  const [importFieldLabels, setImportFieldLabels] = useState<Record<string, string>>({});
+  const [importMapping, setImportMapping] = useState<Record<string, number>>({});
+  const [importTotalRows, setImportTotalRows] = useState(0);
+  const [importStep, setImportStep] = useState<"upload" | "map" | "done">("upload");
+  const [importResult, setImportResult] = useState<{ inserted: number; updated: number; skipped: number } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [deleteConfirm, setDeleteConfirm] = useState<{ ids: number[]; label: string } | null>(null);
   const [assignUnitCandidate, setAssignUnitCandidate] = useState<Candidate | null>(null);
@@ -179,6 +192,11 @@ export default function CandidatesPage() {
   const { data: units = [] } = useQuery<{ id: number; name: string; city: string }[]>({
     queryKey: ["units"],
     queryFn: () => api.get("/units"),
+  });
+
+  const { data: programs = [] } = useQuery<{ id: number; name: string }[]>({
+    queryKey: ["programs"],
+    queryFn: () => api.get("/programs"),
   });
 
   const assignUnitMutation = useMutation({
@@ -237,11 +255,6 @@ export default function CandidatesPage() {
         ? api.delete(`/candidates/${ids[0]}`)
         : api.delete(`/candidates`),
     mutationKey: ["delete-candidates"],
-    onMutate: async (ids) => {
-      if (ids.length > 1) {
-        return api.delete("/candidates");
-      }
-    },
     onSuccess: (_data, ids) => {
       toast({ title: `${ids.length === 1 ? "Candidate" : `${ids.length} candidates`} deleted` });
       qc.invalidateQueries({ queryKey: ["candidates"] });
@@ -251,11 +264,51 @@ export default function CandidatesPage() {
     onError: (e: Error) => toast({ title: "Delete failed", description: e.message, variant: "destructive" }),
   });
 
-  const handleImportExcel = async () => {
+  const openImportDialog = () => {
+    setImportStep("upload");
+    setImportFileData("");
+    setImportFileName("");
+    setImportColumns([]);
+    setImportMapping({});
+    setImportProgramId("");
+    setImportResult(null);
+    setImportDialogOpen(true);
+  };
+
+  const handleFileSelect = async (file: File) => {
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      const b64 = (e.target!.result as string).split(",")[1]!;
+      setImportFileData(b64);
+      setImportFileName(file.name);
+      setImportLoading(true);
+      try {
+        const res = await api.post<{ columns: string[]; suggestedMapping: Record<string, number>; fieldLabels: Record<string, string>; totalDataRows: number }>(
+          "/import/excel/detect",
+          { fileData: b64, fileName: file.name }
+        );
+        setImportColumns(res.columns);
+        setImportMapping(res.suggestedMapping);
+        setImportFieldLabels(res.fieldLabels);
+        setImportTotalRows(res.totalDataRows);
+        setImportStep("map");
+      } catch (e) {
+        toast({ title: "Could not read file", description: (e as Error).message, variant: "destructive" });
+      } finally { setImportLoading(false); }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const runImport = async () => {
+    if (!importProgramId) { toast({ title: "Please select a program" }); return; }
     setImportLoading(true);
     try {
-      const result = await api.post<{ success: boolean; totalRowsInExcel: number; uniqueCandidates: number; inserted: number; updated: number; skipped: number }>("/import/excel", {});
-      toast({ title: "Import complete", description: `${result.inserted} new, ${result.updated} updated from ${result.uniqueCandidates} unique candidates` });
+      const result = await api.post<{ inserted: number; updated: number; skipped: number }>(
+        "/import/excel/process",
+        { fileData: importFileData, programId: Number(importProgramId), mapping: importMapping }
+      );
+      setImportResult(result);
+      setImportStep("done");
       qc.invalidateQueries({ queryKey: ["candidates"] });
     } catch (e) {
       toast({ title: "Import failed", description: (e as Error).message, variant: "destructive" });
@@ -342,10 +395,17 @@ export default function CandidatesPage() {
             </Button>
           )}
           {(isSuperAdmin || isCEC) && (
-            <Button variant="outline" className="gap-2" onClick={handleImportExcel} disabled={importLoading}>
-              <Upload className="h-4 w-4" />{importLoading ? "Importing…" : "Import from Excel"}
+            <Button variant="outline" className="gap-2" onClick={openImportDialog}>
+              <Upload className="h-4 w-4" /> Import from Excel
             </Button>
           )}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls"
+            className="hidden"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileSelect(f); e.target.value = ""; }}
+          />
           {canManage && (
             <Button onClick={() => setAddOpen(true)} className="gap-2">
               <UserPlus className="h-4 w-4" /> Add Candidate
@@ -583,9 +643,112 @@ export default function CandidatesPage() {
         </DialogContent>
       </Dialog>
 
+      {/* Excel Import Dialog */}
+      <Dialog open={importDialogOpen} onOpenChange={(o) => { if (!o) setImportDialogOpen(false); }}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Upload className="h-4 w-4" /> Import Candidates from Excel
+            </DialogTitle>
+          </DialogHeader>
+
+          {importStep === "upload" && (
+            <div className="space-y-4">
+              <p className="text-sm text-muted-foreground">Upload the SAV fellowship application Excel file. Columns will be auto-detected from Google Sheets export.</p>
+              <div
+                className="border-2 border-dashed rounded-lg p-8 text-center cursor-pointer hover:bg-muted/50 transition-colors"
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) handleFileSelect(f); }}
+              >
+                <Upload className="h-8 w-8 mx-auto text-muted-foreground mb-3" />
+                <p className="text-sm font-medium">{importLoading ? "Detecting columns…" : "Click or drag an Excel file here"}</p>
+                <p className="text-xs text-muted-foreground mt-1">.xlsx or .xls files only</p>
+              </div>
+            </div>
+          )}
+
+          {importStep === "map" && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium">{importFileName}</p>
+                  <p className="text-xs text-muted-foreground">{importTotalRows} data rows detected • {importColumns.length} columns</p>
+                </div>
+                <button type="button" className="text-xs text-blue-600 hover:underline" onClick={() => setImportStep("upload")}>Change file</button>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label>Program <span className="text-red-500">*</span></Label>
+                <Select value={importProgramId} onValueChange={setImportProgramId}>
+                  <SelectTrigger><SelectValue placeholder="Select program…" /></SelectTrigger>
+                  <SelectContent>
+                    {programs.map((p) => <SelectItem key={p.id} value={String(p.id)}>{p.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div>
+                <p className="text-sm font-medium mb-2">Column Mapping</p>
+                <p className="text-xs text-muted-foreground mb-3">Auto-detected from column headers. Adjust any that are incorrect.</p>
+                <div className="border rounded-lg divide-y max-h-72 overflow-y-auto">
+                  {Object.entries(importFieldLabels).map(([field, label]) => (
+                    <div key={field} className="flex items-center gap-3 px-3 py-2">
+                      <span className="text-xs font-medium w-40 shrink-0 text-muted-foreground">{label}</span>
+                      <Select
+                        value={importMapping[field] != null ? String(importMapping[field]) : "__none__"}
+                        onValueChange={(v) => {
+                          setImportMapping((m) => {
+                            const next = { ...m };
+                            if (v === "__none__") delete next[field]; else next[field] = Number(v);
+                            return next;
+                          });
+                        }}
+                      >
+                        <SelectTrigger className="h-7 text-xs flex-1">
+                          <SelectValue placeholder="— not mapped —" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">— not mapped —</SelectItem>
+                          {importColumns.map((col, idx) => (
+                            <SelectItem key={idx} value={String(idx)}>{col || `Column ${idx + 1}`}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setImportStep("upload")}>Back</Button>
+                <Button onClick={runImport} disabled={importLoading || !importProgramId}>
+                  {importLoading ? "Importing…" : `Import ${importTotalRows} rows`}
+                </Button>
+              </DialogFooter>
+            </div>
+          )}
+
+          {importStep === "done" && importResult && (
+            <div className="space-y-4 text-center py-4">
+              <div className="h-12 w-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto text-2xl font-bold">✓</div>
+              <div>
+                <p className="font-semibold text-lg">Import Complete</p>
+                <p className="text-sm text-muted-foreground mt-1">
+                  {importResult.inserted} new · {importResult.updated} updated · {importResult.skipped} skipped
+                </p>
+              </div>
+              <DialogFooter className="justify-center">
+                <Button onClick={() => setImportDialogOpen(false)}>Done</Button>
+              </DialogFooter>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
       {/* View Candidate Dialog */}
       <Dialog open={!!viewCandidate} onOpenChange={() => setViewCandidate(null)}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
           <DialogHeader><DialogTitle>Candidate Details</DialogTitle></DialogHeader>
           {viewCandidate && (
             <div className="space-y-3 text-sm">
@@ -594,15 +757,18 @@ export default function CandidatesPage() {
                 ["Name", viewCandidate.fullName],
                 ["Email", viewCandidate.email],
                 ["Phone", viewCandidate.phone ?? "—"],
+                ["Date of Birth", viewCandidate.dateOfBirth ?? "—"],
                 ["Gender", viewCandidate.gender ?? "—"],
                 ["Qualification", viewCandidate.qualification ?? "—"],
+                ["College", viewCandidate.collegeName ?? "—"],
+                ["Address", viewCandidate.address ?? "—"],
                 ["Status", viewCandidate.status.replace(/_/g, " ")],
                 ["MCQ Score", viewCandidate.mcqScore != null ? String(viewCandidate.mcqScore) : "—"],
                 ["Psychometric Score", viewCandidate.psychometricScore != null ? String(viewCandidate.psychometricScore) : "—"],
-              ].map(([k, v]) => (
+              ].filter(([, v]) => v && v !== "—").map(([k, v]) => (
                 <div key={k} className="flex justify-between border-b pb-2 last:border-0">
-                  <span className="font-medium text-muted-foreground">{k}</span>
-                  <span className="text-right">{v}</span>
+                  <span className="font-medium text-muted-foreground shrink-0 mr-3">{k}</span>
+                  <span className="text-right max-w-64 break-words">{v}</span>
                 </div>
               ))}
               {viewCandidate.specializations.length > 0 && (
@@ -611,6 +777,30 @@ export default function CandidatesPage() {
                   <div className="flex flex-wrap gap-1">
                     {viewCandidate.specializations.map((s) => (
                       <span key={s} className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${SPEC_COLORS[s] ?? "bg-gray-100 text-gray-700"}`}>{s}</span>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {viewCandidate.documents && viewCandidate.documents.length > 0 && (
+                <div className="border-b pb-2">
+                  <span className="font-medium text-muted-foreground block mb-2">Documents</span>
+                  <div className="space-y-2">
+                    {viewCandidate.documents.map((doc) => (
+                      <div key={doc.id} className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-muted-foreground">{doc.docType}</span>
+                        {doc.fileUrl ? (
+                          <a
+                            href={doc.fileUrl.startsWith("/objects/") ? `/api/storage${doc.fileUrl}` : doc.fileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs text-blue-600 hover:underline flex items-center gap-1"
+                          >
+                            <ExternalLink className="h-3 w-3" /> View
+                          </a>
+                        ) : (
+                          <span className="text-xs text-muted-foreground italic">No file</span>
+                        )}
+                      </div>
                     ))}
                   </div>
                 </div>

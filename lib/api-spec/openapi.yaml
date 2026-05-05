@@ -25,6 +25,8 @@ tags:
   - name: rankings
   - name: allocations
   - name: dashboard
+  - name: storage
+    description: Object storage upload and serving endpoints.
 
 paths:
   /healthz:

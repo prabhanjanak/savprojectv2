@@ -14,6 +14,7 @@
     "seed": "node ./build-seed.mjs && node ./dist/seed.mjs"
   },
   "dependencies": {
+    "@google-cloud/storage": "^7.19.0",
     "@types/nodemailer": "^8.0.0",
     "@workspace/api-zod": "workspace:*",
     "@workspace/db": "workspace:*",
@@ -22,6 +23,8 @@
     "cors": "^2",
     "drizzle-orm": "catalog:",
     "express": "^5",
+    "google-auth-library": "^10.6.2",
+    "googleapis": "^171.4.0",
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^8.0.7",
     "pdfkit": "^0.18.0",
